@@ -17,7 +17,6 @@ export function MorePage() {
       <li><a className="row" href="#more/settings">{ar.more.settings}</a></li>
       <li><a className="row" href="#more/backup">{ar.more.backup}</a></li>
       <li><a className="row" href="#more/reports">{ar.more.reports}</a></li>
-      <li><div className="row static dim"><span>{ar.more.backup}</span><span className="chip">{ar.more.soon}</span></div></li>
     </ul>
   );
 }

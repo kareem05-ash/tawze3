@@ -142,9 +142,11 @@ describe('backup page', () => {
   it('shows the automatic backup written on startup and restores from it (with a safety copy download)', async () => {
     (URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => 'blob:x'); (URL as unknown as Record<string, unknown>).revokeObjectURL = vi.fn();
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const { idbBackupStore } = await import('../src/db/backupStores');
+    for (const f of await idbBackupStore.list()) await idbBackupStore.remove(f.name);                         // earlier tests in this file already wrote today's file to the shared fake IndexedDB
     await S.createParty(db, { kind: 'customer', name: 'قبل النسخة' });
     location.hash = '#more/backup'; app();
-    await waitFor(async () => expect(await S.getSetting(db, 'last_auto_backup_date')).toBeTruthy());       // AutoBackupRunner ran on open
+    await waitFor(async () => expect(await S.getSetting(db, 'last_auto_backup_at')).toBeTruthy());       // AutoBackupRunner ran on open
     await S.createParty(db, { kind: 'customer', name: 'بعد النسخة' });
     const restoreBtn = await screen.findByText(ar.backup.restoreThis);
     await userEvent.click(restoreBtn);

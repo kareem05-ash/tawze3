@@ -5,18 +5,23 @@ import { useReadyDb } from '../DbProvider';
 import { useGuard, useLoad } from '../hooks';
 import { CancelButton, ConfirmDialog, Empty, ErrorBox, Fab, Field, InlineAdd, Sheet, errText } from '../kit';
 import { useToast } from '../toast';
+import { useDraft } from '../drafts';
 import { milliToInput, minorToInput, money, qty, toMilli, toMinor, todayIso } from '../format';
 
-export function ProductForm({ existing, onDone, onClose }: { existing?: ProductRow; onDone: (id: number) => void; onClose: () => void }) {
+interface ProductDraft { name: string; desc: string; notes: string; cat: string; base: string; buy: string; sell: string; low: string; extra: { unitId: string; factor: string }[] }
+export function ProductForm({ existing, draftScope, onDone, onClose }: { existing?: ProductRow; draftScope?: string; onDone: (id: number) => void; onClose: () => void }) {
   const { db } = useReadyDb(); const toast = useToast(); const { busy, guard } = useGuard();
   const cats = useLoad(listCategories); const units = useLoad(listUnits);
-  const [name, setName] = useState(existing?.name ?? ''); const [desc, setDesc] = useState(existing?.description ?? ''); const [notes, setNotes] = useState(existing?.notes ?? '');
-  const [cat, setCat] = useState(existing?.category_id ? String(existing.category_id) : ''); const [base, setBase] = useState(existing ? String(existing.base_unit_id) : '');
-  const [buy, setBuy] = useState(existing ? minorToInput(existing.buy_price) : ''); const [sell, setSell] = useState(existing ? minorToInput(existing.sell_price) : '');
-  const [low, setLow] = useState(existing ? milliToInput(existing.low_stock_milli) : '');
-  const [extra, setExtra] = useState<{ unitId: string; factor: string }[]>([]);
+  const D = useDraft<ProductDraft>(`product:${existing ? `edit:${existing.id}` : 'new'}${draftScope ? `:${draftScope}` : ''}`, () => ({
+    name: existing?.name ?? '', desc: existing?.description ?? '', notes: existing?.notes ?? '', cat: existing?.category_id ? String(existing.category_id) : '', base: existing ? String(existing.base_unit_id) : '',
+    buy: existing ? minorToInput(existing.buy_price) : '', sell: existing ? minorToInput(existing.sell_price) : '', low: existing ? milliToInput(existing.low_stock_milli) : '', extra: [],
+  }));
+  const { name, desc, notes, cat, base, buy, sell, low, extra } = D.value;
+  const setName = (v: string) => D.update({ name: v }); const setDesc = (v: string) => D.update({ desc: v }); const setNotes = (v: string) => D.update({ notes: v });
+  const setCat = (v: string) => D.update({ cat: v }); const setBase = (v: string) => D.update({ base: v }); const setBuy = (v: string) => D.update({ buy: v });
+  const setSell = (v: string) => D.update({ sell: v }); const setLow = (v: string) => D.update({ low: v }); const setExtra = (v: { unitId: string; factor: string }[]) => D.update({ extra: v });
   const [err, setErr] = useState(''); const [errs, setErrs] = useState<Record<string, string>>({}); const [loaded, setLoaded] = useState(!existing);
-  useLoad(async d => { if (existing) { const u = await getProductUnits(d, existing.id); setExtra(u.filter(x => x.unit_id !== existing.base_unit_id).map(x => ({ unitId: String(x.unit_id), factor: String(x.factor_to_base) }))); setLoaded(true); } return 0; }, [existing?.id]);
+  useLoad(async d => { if (existing) { const u = await getProductUnits(d, existing.id); if (!D.restored) D.seed({ extra: u.filter(x => x.unit_id !== existing.base_unit_id).map(x => ({ unitId: String(x.unit_id), factor: String(x.factor_to_base) })) }); setLoaded(true); } return 0; }, [existing?.id]);
   const baseLocked = !!existing && existing.stock_milli !== 0; // base unit can't change once movements exist (service enforces this too)
   const save = () => guard(async () => {
     setErr(''); setErrs({});
@@ -32,12 +37,13 @@ export function ProductForm({ existing, onDone, onClose }: { existing?: ProductR
       const common = { name, description: desc, notes, categoryId: cat ? Number(cat) : null, buyPrice: buyP, sellPrice: sellP, lowStockMilli: lowM, extraUnits };
       let id: number;
       if (existing) { await updateProduct(db, existing.id, { ...common, baseUnitId: Number(base) }); id = existing.id; } else id = await createProduct(db, { ...common, baseUnitId: Number(base) });
+      D.clear();
       toast.success(existing ? ar.fb.productUpdated : ar.fb.productAdded);
       onDone(id);
     } catch (e) { setErr(errText(e)); }
   });
   return (
-    <Sheet title={existing ? ar.product.edit : ar.product.add} onClose={onClose} footer={<><CancelButton disabled={busy} /><button className="btn" disabled={!loaded || busy} onClick={() => void save()}>{ar.common.save}</button></>}>
+    <Sheet title={existing ? ar.product.edit : ar.product.add} onClose={() => { D.clear(); onClose(); }} footer={<><CancelButton disabled={busy} /><button className="btn" disabled={!loaded || busy} onClick={() => void save()}>{ar.common.save}</button></>}>
       <Field label={ar.product.name} error={errs.name}><input autoFocus value={name} onChange={e => setName(e.target.value)} /></Field>
       <Field label={ar.product.category}>
         <div className="with-add"><select value={cat} onChange={e => setCat(e.target.value)}><option value="">{ar.common.none}</option>{cats.data?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
@@ -65,18 +71,22 @@ export function ProductForm({ existing, onDone, onClose }: { existing?: ProductR
   );
 }
 
+interface AdjustDraft { reason: AdjustReason; q: string; unit: string; date: string | null; notes: string }
 function AdjustSheet({ product, onDone, onClose }: { product: ProductRow; onDone: () => void; onClose: () => void }) {
   const { db } = useReadyDb(); const toast = useToast(); const { busy, guard } = useGuard();
   const units = useLoad(d => getProductUnits(d, product.id), [product.id]);
-  const [reason, setReason] = useState<AdjustReason>('missing'); const [q, setQ] = useState(''); const [unit, setUnit] = useState(String(product.base_unit_id));
-  const [date, setDate] = useState(todayIso()); const [notes, setNotes] = useState(''); const [err, setErr] = useState(''); const [qErr, setQErr] = useState('');
+  const D = useDraft<AdjustDraft>(`adjust:${product.id}`, () => ({ reason: 'missing', q: '', unit: String(product.base_unit_id), date: null, notes: '' }));
+  const { reason, q, unit, notes } = D.value; const date = D.value.date ?? todayIso();
+  const setReason = (v: AdjustReason) => D.update({ reason: v }); const setQ = (v: string) => D.update({ q: v }); const setUnit = (v: string) => D.update({ unit: v });
+  const setDate = (v: string) => D.update({ date: v }); const setNotes = (v: string) => D.update({ notes: v });
+  const [err, setErr] = useState(''); const [qErr, setQErr] = useState('');
   const save = () => guard(async () => {
     setErr(''); setQErr('');
     const m = toMilli(q); if (m === null || m === 0) { setQErr(ar.common.qty); return; }
-    try { await recordStockAdjustment(db, { productId: product.id, qtyMilli: m, unitId: Number(unit), date, reason, notes: notes || undefined }); toast.success(ar.fb.stockAdjusted); onDone(); } catch (e) { setErr(errText(e)); }
+    try { await recordStockAdjustment(db, { productId: product.id, qtyMilli: m, unitId: Number(unit), date, reason, notes: notes || undefined }); D.clear(); toast.success(ar.fb.stockAdjusted); onDone(); } catch (e) { setErr(errText(e)); }
   });
   return (
-    <Sheet title={`${ar.product.adjustTitle}: ${product.name}`} onClose={onClose} footer={<><CancelButton disabled={busy} /><button className="btn" disabled={busy} onClick={() => void save()}>{ar.common.save}</button></>}>
+    <Sheet title={`${ar.product.adjustTitle}: ${product.name}`} onClose={() => { D.clear(); onClose(); }} footer={<><CancelButton disabled={busy} /><button className="btn" disabled={busy} onClick={() => void save()}>{ar.common.save}</button></>}>
       <p className="muted">{ar.product.stock}: {qty(product.stock_milli)} {product.base_unit_name}</p>
       <Field label={ar.product.reason}><select value={reason} onChange={e => setReason(e.target.value as AdjustReason)}>{(Object.keys(ar.product.reasons) as AdjustReason[]).map(r => <option key={r} value={r}>{ar.product.reasons[r]}</option>)}</select></Field>
       <div className="row2"><Field label={ar.common.qty} error={qErr}><input inputMode="decimal" value={q} onChange={e => setQ(e.target.value)} /></Field>

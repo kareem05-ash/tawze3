@@ -44,7 +44,8 @@ biometric unlock, edge-to-edge insets on Android 15, and the APK build itself. S
 ## Known limitations
 - PDFs are images (Arabic text is not selectable). Long invoices are one tall page; statements and reports are A4 pages.
 - Apps cannot pre-select a WhatsApp contact for an image: the share sheet opens and you choose WhatsApp, then the contact.
-- Automatic backups run only while the app is open; they stay on the phone. Backups are encrypted only if a passphrase is entered.
+- Automatic backups (once per day, when the app is opened or resumed) go to the visible folder `Download/Tawze3/AutoBackup` after a one-time folder selection; the latest 7 valid days are kept. Nothing runs while the app is closed. Manual exports are saved wherever the user chooses and can be shared (WhatsApp etc.). Manual backups are encrypted only if a passphrase is entered. Details and the device test checklist: `docs/BACKUP.md`.
+- Unfinished forms (invoices, accounts, products, payments, returns, stock adjustments) are kept in memory while the app process lives, so navigating away does not lose them; they are lost if Android kills the process.
 - The PIN lock is a privacy barrier, not data encryption.
 - Optional expenses module and barcode scanning are not included (not required).
 - Payments to settle returns (refund cash to a customer) are not a separate flow: the credit stays on the account.

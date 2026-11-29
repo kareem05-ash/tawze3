@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ar } from '../../i18n/ar';
 import {
   ServiceError, cancelInvoice, getInvoiceDetail, getInvoiceState, getSetting, listAllProductUnits, listInvoices, listParties, listProducts,
@@ -10,6 +10,7 @@ import { useReadyDb } from '../DbProvider';
 import { useGuard, useLoad, go } from '../hooks';
 import { CancelButton, ConfirmDialog, Empty, ErrorBox, Fab, Field, Sheet, errText } from '../kit';
 import { useToast } from '../toast';
+import { drafts, useDraft } from '../drafts';
 import { dateLabel, milliToInput, minorToInput, money, qty, toMilli, toMinor, todayIso } from '../format';
 import { exportReceipt, type ExportFormat } from '../../export/receiptExport';
 import { PaymentSheet } from './PaymentSheet';
@@ -47,27 +48,47 @@ export function InvoiceList({ kind }: { kind: Kind }) {
 interface LineState { key: number; productId: string; unitId: string; qty: string; price: string; discount: string }
 let lineKey = 1;
 const blankLine = (): LineState => ({ key: lineKey++, productId: '', unitId: '', qty: '1', price: '', discount: '' });
+interface InvoiceDraft { party: string; date: string | null; lines: LineState[]; disc: string; paid: string; ext: string; notes: string }
 
 export function InvoiceForm({ kind, partyId, replaceId }: { kind: Kind; partyId?: number; replaceId?: number }) {
   const { db } = useReadyDb(); const toast = useToast(); const { busy, guard } = useGuard(); const [partyErr, setPartyErr] = useState('');
   const parties = useLoad(d => listParties(d, { kind: kind === 'sale' ? 'customer' : 'supplier' }), [kind]);
   const products = useLoad(d => listProducts(d), []);
   const unitsAll = useLoad(d => listAllProductUnits(d), []);
-  const [party, setParty] = useState(partyId ? String(partyId) : ''); const [date, setDate] = useState(todayIso());
-  const [lines, setLines] = useState<LineState[]>([blankLine()]); const [disc, setDisc] = useState(''); const [paid, setPaid] = useState('');
-  const [ext, setExt] = useState(''); const [notes, setNotes] = useState(''); const [err, setErr] = useState('');
-  const [newParty, setNewParty] = useState(false); const [quick, setQuick] = useState<number | null>(null); const [override, setOverride] = useState<string | null>(null); const [prefilled, setPrefilled] = useState(!replaceId);
+  // Everything the user types lives in the draft store (see ../drafts.ts), so leaving the page and coming back keeps it.
+  const draftKey = replaceId ? `invoice:${kind}:edit:${replaceId}` : `invoice:${kind}:new:${partyId ?? ''}`;
+  const D = useDraft<InvoiceDraft>(draftKey, () => ({ party: partyId ? String(partyId) : '', date: null, lines: [blankLine()], disc: '', paid: '', ext: '', notes: '' }));
+  const { party, lines, disc, paid, ext, notes } = D.value; const date = D.value.date ?? todayIso(); // date stays "today" until the user picks one
+  const setParty = (v: string) => D.update({ party: v }); const setDate = (v: string) => D.update({ date: v }); const setDisc = (v: string) => D.update({ disc: v });
+  const setPaid = (v: string) => D.update({ paid: v }); const setExt = (v: string) => D.update({ ext: v }); const setNotes = (v: string) => D.update({ notes: v });
+  const setLines = (f: LineState[] | ((ls: LineState[]) => LineState[])) => D.update(cur => ({ lines: typeof f === 'function' ? f(cur.lines) : f }));
+  const [err, setErr] = useState('');
+  const [newParty, setNewParty] = useState(false); const [quick, setQuick] = useState<number | null>(null); const [override, setOverride] = useState<string | null>(null);
+  const [discard, setDiscard] = useState(false);
+  const [prefilled, setPrefilled] = useState(!replaceId || D.restored);
 
   useLoad(async d => {
-    if (!replaceId) return 0;
+    if (!replaceId || D.restored) return 0;   // a restored edit draft must not be overwritten by the saved invoice
     const det = await getInvoiceDetail(d, replaceId);
     if (!det) return 0;
     const inv = det.invoice as Record<string, unknown>;
-    setParty(String(inv.party_id)); setDate(String(inv.date)); setDisc(inv.discount ? minorToInput(Number(inv.discount)) : '');
-    setExt(String(inv.external_ref ?? '')); setNotes(String(inv.notes ?? '')); setPaid(det.state.paid ? minorToInput(det.state.paid) : '');
-    setLines(det.lines.map(l => ({ key: lineKey++, productId: String(l.product_id), unitId: String(l.unit_id), qty: milliToInput(Number(l.qty_milli)), price: minorToInput(Number(l.unit_price)), discount: Number(l.line_discount) ? minorToInput(Number(l.line_discount)) : '' })));
+    D.seed({
+      party: String(inv.party_id), date: String(inv.date), disc: inv.discount ? minorToInput(Number(inv.discount)) : '', ext: String(inv.external_ref ?? ''), notes: String(inv.notes ?? ''),
+      paid: det.state.paid ? minorToInput(det.state.paid) : '',
+      lines: det.lines.map(l => ({ key: lineKey++, productId: String(l.product_id), unitId: String(l.unit_id), qty: milliToInput(Number(l.qty_milli)), price: minorToInput(Number(l.unit_price)), discount: Number(l.line_discount) ? minorToInput(Number(l.line_discount)) : '' })),
+    });
     setPrefilled(true); return 1;
   }, [replaceId]);
+
+  // A restored NEW-invoice draft may point at an account/product that was archived meanwhile: clear those fields instead of keeping an invisible, stale id.
+  useEffect(() => {
+    if (replaceId || !D.restored) return;
+    if (parties.data && party && !parties.data.some(p => String(p.id) === party)) D.update({ party: '' });
+    if (products.data && lines.some(l => l.productId && !products.data!.some(p => String(p.id) === l.productId))) {
+      D.update(cur => ({ lines: cur.lines.map(l => (l.productId && !products.data!.some(p => String(p.id) === l.productId) ? { ...l, productId: '', unitId: '', price: '' } : l)) }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parties.data, products.data]);
 
   const unitsOf = (pid: string) => unitsAll.data?.filter(u => String(u.product_id) === pid) ?? [];
   const defaultPrice = (pid: string, uid: string) => {
@@ -108,6 +129,7 @@ export function InvoiceForm({ kind, partyId, replaceId }: { kind: Kind; partyId?
     const input: InvoiceIn = { kind, partyId: Number(party), date, lines: parsed.lines, invoiceDiscount: parsed.idisc, paidNow: paidMinor, externalRef: ext || undefined, notes: notes || undefined, allowNegativeStock };
     try {
       const r = replaceId ? await replaceInvoice(db, replaceId, input) : await postInvoice(db, input);
+      D.clear();                                   // saved: this draft (and only this one) is done
       toast.success(replaceId ? ar.fb.invoiceReplaced : ar.fb.invoiceSaved);
       if (allowNegativeStock) toast.warning(ar.fb.stockOverride);
       go(`${route(kind)}/${r.id}`);
@@ -162,14 +184,18 @@ export function InvoiceForm({ kind, partyId, replaceId }: { kind: Kind; partyId?
         </div>
         <ErrorBox message={err} />
         <button className="btn block" disabled={busy} onClick={() => void submit()}>{ar.common.save}</button>
+        {!replaceId && D.hasDraft && <button type="button" className="btn ghost block" disabled={busy} onClick={() => setDiscard(true)}>{ar.invoice.discardDraft}</button>}
       </section>
-      {newParty && <PartyForm kind={kind === 'sale' ? 'customer' : 'supplier'} onClose={() => setNewParty(false)} onDone={id => { setNewParty(false); parties.reload(); setParty(String(id)); }} />}
-      {quick !== null && <ProductForm onClose={() => setQuick(null)} onDone={id => void onProductCreated(quick, id)} />}
+      {discard && <ConfirmDialog title={ar.invoice.discardTitle} message={ar.invoice.discardAsk} confirmLabel={ar.invoice.discardYes} danger onCancel={() => setDiscard(false)}
+        onConfirm={() => { D.reset(); setErr(''); setPartyErr(''); setDiscard(false); toast.info(ar.invoice.draftCleared); }} />}
+      {newParty && <PartyForm kind={kind === 'sale' ? 'customer' : 'supplier'} draftScope="invoice" onClose={() => setNewParty(false)} onDone={id => { setNewParty(false); parties.reload(); setParty(String(id)); }} />}
+      {quick !== null && <ProductForm draftScope="invoice" onClose={() => setQuick(null)} onDone={id => void onProductCreated(quick, id)} />}
       {override && <ConfirmDialog title={ar.invoice.overrideTitle} message={`${override}. ${ar.invoice.overrideAsk}`} confirmLabel={ar.invoice.overrideYes} danger onCancel={() => setOverride(null)} onConfirm={() => { setOverride(null); void submit(true); }} />}
     </>
   );
 }
 
+interface ReturnDraft { vals: Record<number, string>; unusable: Record<number, boolean>; date: string | null }
 function ReturnSheet({ invoiceId, kind, onDone, onClose }: { invoiceId: number; kind: Kind; onDone: () => void; onClose: () => void }) {
   const { db } = useReadyDb(); const toast = useToast(); const { busy, guard } = useGuard();
   const lines = useLoad(async d => {
@@ -180,17 +206,19 @@ function ReturnSheet({ invoiceId, kind, onDone, onClose }: { invoiceId: number; 
     }));
     return rem.filter(x => x.remaining > 0);
   }, [invoiceId]);
-  const [vals, setVals] = useState<Record<number, string>>({}); const [unusable, setUnusable] = useState<Record<number, boolean>>({});
-  const [date, setDate] = useState(todayIso()); const [err, setErr] = useState('');
+  const R = useDraft<ReturnDraft>(`return:${invoiceId}`, () => ({ vals: {}, unusable: {}, date: null }));
+  const { vals, unusable } = R.value; const date = R.value.date ?? todayIso();
+  const setVals = (v: Record<number, string>) => R.update({ vals: v }); const setUnusable = (v: Record<number, boolean>) => R.update({ unusable: v }); const setDate = (v: string) => R.update({ date: v });
+  const [err, setErr] = useState('');
   const save = () => guard(async () => {
     setErr('');
     const picked = (lines.data ?? []).map(l => ({ l, q: vals[l.id]?.trim() ? toMilli(vals[l.id]!) : 0 })).filter(x => x.q !== 0);
     if (picked.some(x => x.q === null || (x.q ?? 0) < 0)) { setErr(ar.common.qty); return; }
     if (picked.length === 0) { setErr(ar.ret.nothingPicked); return; }
-    try { await postReturn(db, { invoiceId, date, lines: picked.map(x => ({ invoiceLineId: x.l.id, qtyMilli: x.q as number, usable: !unusable[x.l.id] })) }); toast.success(ar.fb.returnDone); onDone(); } catch (e) { setErr(errText(e)); }
+    try { await postReturn(db, { invoiceId, date, lines: picked.map(x => ({ invoiceLineId: x.l.id, qtyMilli: x.q as number, usable: !unusable[x.l.id] })) }); R.clear(); toast.success(ar.fb.returnDone); onDone(); } catch (e) { setErr(errText(e)); }
   });
   return (
-    <Sheet title={kind === 'sale' ? ar.ret.customerTitle : ar.ret.supplierTitle} onClose={onClose} footer={<><CancelButton disabled={busy} /><button className="btn" disabled={busy} onClick={() => void save()}>{ar.common.save}</button></>}>
+    <Sheet title={kind === 'sale' ? ar.ret.customerTitle : ar.ret.supplierTitle} onClose={() => { R.clear(); onClose(); }} footer={<><CancelButton disabled={busy} /><button className="btn" disabled={busy} onClick={() => void save()}>{ar.common.save}</button></>}>
       {lines.data?.length === 0 && <p className="muted">{ar.ret.none}</p>}
       {lines.data?.map(l => (
         <div className="card line" key={l.id}><strong>{l.name}</strong><span className="muted small">{ar.ret.remaining}: {qty(l.remaining)} {l.unit}</span>
@@ -252,7 +280,7 @@ export function InvoiceDetail({ id, kind }: { id: number; kind: Kind }) {
       {sheet === 'cancel' && <ConfirmDialog title={ar.invoice.cancel} danger message={`${ar.invoice.cancelConfirm}${activePays.length ? ' ' + ar.invoice.cancelWithPayments : ''}`}
         onCancel={() => setSheet(null)} onConfirm={async () => {
           const r = await toast.run(() => cancelInvoice(db, id, { cancelPayments: true }), { success: ar.fb.invoiceCancelled, error: ar.fb.invoiceCancelFailed });
-          if (r.ok) done(); else setSheet(null);
+          if (r.ok) { drafts.clear(`invoice:${kind}:edit:${id}`); done(); } else setSheet(null);
         }} />}
     </>
   );

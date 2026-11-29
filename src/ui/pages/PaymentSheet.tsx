@@ -6,8 +6,10 @@ import { useReadyDb } from '../DbProvider';
 import { useLoad } from '../hooks';
 import { CancelButton, ErrorBox, Field, Sheet, errText } from '../kit';
 import { useGuard } from '../hooks';
+import { useDraft } from '../drafts';
 import { dateLabel, minorToInput, money, toMinor, todayIso } from '../format';
 
+interface PayDraft { amount: string | null; date: string | null; notes: string }
 /**
  * One amount, one button. The money covers the OLDEST open bills first (the sheet shows exactly which ones before saving).
  * Opened from an invoice, that invoice is paid first and the rest continues oldest-first.
@@ -16,9 +18,11 @@ export function PaymentSheet({ partyId, kind, invoiceId, suggested, onDone, onCl
   partyId: number; kind: PartyKind; invoiceId?: number; suggested?: number; onDone: (message: string) => void; onClose: () => void;
 }) {
   const { db } = useReadyDb();
-  const [amount, setAmount] = useState(suggested ? minorToInput(suggested) : '');
-  const [date, setDate] = useState(todayIso()); const [editDate, setEditDate] = useState(false);
-  const [notes, setNotes] = useState(''); const [editNotes, setEditNotes] = useState(false);
+  // amount === null means "untouched": the suggested amount is then re-read each time instead of a stale remembered one
+  const D = useDraft<PayDraft>(`payment:${kind}:${partyId}:${invoiceId ?? 'any'}`, () => ({ amount: null, date: null, notes: '' }));
+  const amount = D.value.amount ?? (suggested ? minorToInput(suggested) : ''); const date = D.value.date ?? todayIso(); const notes = D.value.notes;
+  const setAmount = (v: string) => D.update({ amount: v }); const setDate = (v: string) => D.update({ date: v }); const setNotes = (v: string) => D.update({ notes: v });
+  const [editDate, setEditDate] = useState(D.value.date !== null); const [editNotes, setEditNotes] = useState(D.value.notes !== '');
   const [err, setErr] = useState(''); const [amountErr, setAmountErr] = useState(''); const { busy, guard } = useGuard();
   const minor = amount.trim() ? toMinor(amount) : 0;
   const valid = minor !== null && minor > 0;
@@ -30,11 +34,12 @@ export function PaymentSheet({ partyId, kind, invoiceId, suggested, onDone, onCl
     setErr('');
     try {
       const r = await recordPayment(db, { partyId, amount: minor, date, invoiceId, notes: notes.trim() || undefined });
+      D.clear();
       onDone(`${ar.payment.done} (${r.ref})${r.advance > 0 ? ` · ${money(r.advance)} ${ar.payment.savedAdvance}` : ''}`);
     } catch (e) { setErr(errText(e)); }
   });
   return (
-    <Sheet title={kind === 'customer' ? ar.payment.receiveTitle : ar.payment.payTitle} onClose={onClose}
+    <Sheet title={kind === 'customer' ? ar.payment.receiveTitle : ar.payment.payTitle} onClose={() => { D.clear(); onClose(); }}
       footer={<><CancelButton disabled={busy} /><button className="btn" disabled={busy || !valid} onClick={() => void save()}>{kind === 'customer' ? ar.payment.receiveBtn : ar.payment.payBtn}</button></>}>
       <Field label={ar.common.amount} error={amountErr}>
         <input className="amount-input" inputMode="decimal" autoFocus placeholder="0" value={amount} onChange={e => { setAmount(e.target.value); setErr(''); setAmountErr(''); }} onKeyDown={e => e.key === 'Enter' && void save()} />

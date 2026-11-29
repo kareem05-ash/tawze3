@@ -75,8 +75,8 @@ Back up `tawze3-release.keystore` and its passwords in at least two private plac
 2. Add a unit, product, customer, supplier; record a purchase and a sale; close the app completely and reopen: **the data must still be there** (this is the native SQLite check).
 3. Invoice > PDF / PNG / WhatsApp opens the share sheet and the file opens correctly.
 4. Set a PIN, send the app to the background for over 30 seconds, return: the lock screen appears. Enable the fingerprint option if offered.
-5. Backup > create a backup, then restore it.
-6. Leave the app open past midnight or change the date: an automatic backup appears in Backup > the daily list.
+5. Backup > choose the `Download/Tawze3/AutoBackup` folder, export a backup (Save as), share one, then restore it.
+6. Change the date (or wait a day) and reopen the app: an automatic backup appears in Backup > the daily list. The full device checklist, including the uninstall/reinstall scenario, is in `docs/BACKUP.md`.
 
 ## Versions and updates
 Do not edit versions by hand: `versionName` and `versionCode` come from the Git release tag (see `docs/RELEASING.md`). Keep `applicationId` unchanged.

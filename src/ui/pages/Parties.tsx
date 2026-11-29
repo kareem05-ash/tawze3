@@ -7,16 +7,22 @@ import { useReadyDb } from '../DbProvider';
 import { useGuard, useLoad, go } from '../hooks';
 import { BalanceTag, CancelButton, ConfirmDialog, Empty, ErrorBox, Fab, Field, Segmented, Sheet, errText } from '../kit';
 import { useToast } from '../toast';
+import { useDraft } from '../drafts';
 import { dateLabel, money, monthStartIso, toMinor, todayIso } from '../format';
 import { PaymentSheet } from './PaymentSheet';
 
 /** The ONE add/edit account form: used by the Accounts screen and by the sale/purchase forms. */
-export function PartyForm({ kind, existing, onDone, onClose }: { kind: PartyKind; existing?: PartyRow; onDone: (id: number) => void; onClose: () => void }) {
+interface PartyDraft { name: string; phone: string; address: string; notes: string; open: string; dir: 'owes_us' | 'we_owe'; openDate: string | null }
+/** `draftScope` keeps the copy opened from an invoice form separate from the one on the Accounts screen. */
+export function PartyForm({ kind, existing, draftScope, onDone, onClose }: { kind: PartyKind; existing?: PartyRow; draftScope?: string; onDone: (id: number) => void; onClose: () => void }) {
   const { db } = useReadyDb(); const toast = useToast(); const { busy, guard } = useGuard();
-  const [name, setName] = useState(existing?.name ?? ''); const [phone, setPhone] = useState(existing?.phone ?? '');
-  const [address, setAddress] = useState(existing?.address ?? ''); const [notes, setNotes] = useState(existing?.notes ?? '');
-  const [open, setOpen] = useState(''); const [dir, setDir] = useState<'owes_us' | 'we_owe'>(kind === 'customer' ? 'owes_us' : 'we_owe');
-  const [openDate, setOpenDate] = useState(todayIso()); const [err, setErr] = useState(''); const [errs, setErrs] = useState<{ name?: string; open?: string }>({});
+  const D = useDraft<PartyDraft>(`party:${existing ? `edit:${existing.id}` : `new:${kind}`}${draftScope ? `:${draftScope}` : ''}`,
+    () => ({ name: existing?.name ?? '', phone: existing?.phone ?? '', address: existing?.address ?? '', notes: existing?.notes ?? '', open: '', dir: kind === 'customer' ? 'owes_us' : 'we_owe', openDate: null }));
+  const { name, phone, address, notes, open, dir } = D.value; const openDate = D.value.openDate ?? todayIso();
+  const setName = (v: string) => D.update({ name: v }); const setPhone = (v: string) => D.update({ phone: v }); const setAddress = (v: string) => D.update({ address: v });
+  const setNotes = (v: string) => D.update({ notes: v }); const setOpen = (v: string) => D.update({ open: v }); const setDir = (v: 'owes_us' | 'we_owe') => D.update({ dir: v });
+  const setOpenDate = (v: string) => D.update({ openDate: v });
+  const [err, setErr] = useState(''); const [errs, setErrs] = useState<{ name?: string; open?: string }>({});
   const save = () => guard(async () => {
     setErr(''); setErrs({});
     if (!name.trim()) { setErrs({ name: ar.common.required }); return; }
@@ -28,12 +34,13 @@ export function PartyForm({ kind, existing, onDone, onClose }: { kind: PartyKind
         if (v === null || v < 0) { setErrs({ open: ar.common.amount }); return; }
         id = await createParty(db, { kind, name, phone, address, notes, openingBalance: dir === 'owes_us' ? v : -v, openingDate: openDate });
       }
+      D.clear();
       toast.success(existing ? ar.fb.partyUpdated : ar.fb.partyAdded);
       onDone(id);
     } catch (e) { setErr(errText(e)); }
   });
   return (
-    <Sheet title={existing ? ar.party.editTitle : kind === 'customer' ? ar.party.addCustomer : ar.party.addSupplier} onClose={onClose}
+    <Sheet title={existing ? ar.party.editTitle : kind === 'customer' ? ar.party.addCustomer : ar.party.addSupplier} onClose={() => { D.clear(); onClose(); }}
       footer={<><CancelButton disabled={busy} /><button className="btn" disabled={busy} onClick={() => void save()}>{ar.common.save}</button></>}>
       <Field label={ar.common.name} error={errs.name}><input autoFocus value={name} onChange={e => setName(e.target.value)} /></Field>
       <Field label={ar.common.phone}><input inputMode="tel" value={phone} onChange={e => setPhone(e.target.value)} /></Field>
