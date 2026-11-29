@@ -97,6 +97,12 @@ describe('workflow wiring (static checks of .github/workflows/tawze3.yml)', () =
       'Require release signing secrets', 'apksigner', 'app-release.apk', 'CN=Android Debug']) expect(wf).toContain(s);
     expect(wf).toMatch(/Require release signing secrets\n\s+if: steps\.version\.outputs\.release == 'true'/);   // only enforced for tags
     expect(wf.indexOf('Require release signing secrets')).toBeLessThan(wf.indexOf('npm ci'));                 // fails before the slow steps
+    // secrets must never reach branch/PR builds: every step that reads a signing secret is gated on a release tag
+    const steps = wf.split(/\n {6}- /).filter(b => /secrets\.ANDROID_/.test(b));
+    expect(steps.length).toBeGreaterThanOrEqual(3);
+    for (const b of steps) expect(b).toMatch(/if: steps\.version\.outputs\.release == 'true'/);
+    expect(wf).toMatch(/Build debug APK[^\n]*\n\s+if: steps\.version\.outputs\.release != 'true'/);
+    expect(wf).not.toMatch(/Build APK\n/);
     expect(wf).not.toMatch(/ANDROID_KEYSTORE_PATH:\s*\S/);                                                    // path comes from the runner temp dir, not a literal
   });
   it('keeps every existing check and only releases valid v* tags from the same run', () => {

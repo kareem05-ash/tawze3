@@ -42,7 +42,7 @@ GitHub Actions (`.github/workflows/tawze3.yml`) then:
 6. Uploads `tawze3-v0.1.3.apk` as the run artifact, and publishes a GitHub Release with that same file.
    It refuses to touch a release that already exists.
 
-Branch and pull-request builds do not need a tag or any secret (pull requests from forks never receive secrets): they build a **debug** `tawze3-dev.apk` (version `0.0.0-dev`, versionCode 1, throw-away debug key) and upload it as an artifact only. Never distribute it.
+Branch and pull-request builds do not need a tag or any secret, and the workflow never hands them one: only the tag-gated steps read the signing secrets, and the debug build step has none in its environment: they build a **debug** `tawze3-dev.apk` (version `0.0.0-dev`, versionCode 1, throw-away debug key) and upload it as an artifact only. Never distribute it.
 
 ## Supported version format
 `vMAJOR.MINOR.PATCH`: decimal integers, no leading zeros, no suffix (`v1.0.0-rc1` is rejected).
