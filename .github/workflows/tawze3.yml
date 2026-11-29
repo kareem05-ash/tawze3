@@ -36,6 +36,26 @@ jobs:
             node scripts/version.mjs | tee -a "$GITHUB_OUTPUT"
           fi
 
+      # Release (tag) builds MUST be signed with the persistent release key, otherwise users cannot update the installed app.
+      # Fail now, before the slow steps, with a clear message. Branch and pull-request builds do not need (or get) these secrets.
+      - name: Require release signing secrets
+        if: steps.version.outputs.release == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            [[ -n "${!v:-}" ]] || missing+=("$v")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Release signing secrets missing: ${missing[*]}. Add them under Settings > Secrets and variables > Actions (see docs/RELEASING.md). Refusing to build a release that could not update installed apps."
+            exit 1
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -45,6 +65,25 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;35.0.0'
+
+      - name: Prepare release keystore
+        if: steps.version.outputs.release == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          ks="${RUNNER_TEMP}/tawze3-release.keystore"   # outside the workspace: never part of the repo
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "$ks" || { echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64"; exit 1; }
+          chmod 600 "$ks"
+          if ! keytool -list -keystore "$ks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "${ANDROID_KEY_ALIAS}" >/dev/null 2>&1; then
+            echo "::error::Cannot open the release keystore with the given password and alias. Check ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS."
+            exit 1
+          fi
+          echo "ANDROID_KEYSTORE_PATH=$ks" >> "$GITHUB_ENV"
+          echo "Release key SHA-256 (public fingerprint):"
+          keytool -list -v -keystore "$ks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "${ANDROID_KEY_ALIAS}" | grep 'SHA256:'
 
       - name: Set up Gradle (dependency cache)
         uses: gradle/actions/setup-gradle@v4
@@ -63,34 +102,67 @@ jobs:
 
       - run: npx cap sync android
 
-      - name: Build APK
+      # Branch / pull-request builds: debug APK, development version, and NO access to any signing secret (this step has no secrets in its env).
+      - name: Build debug APK (branch / pull request)
+        if: steps.version.outputs.release != 'true'
         working-directory: android
         shell: bash
         run: |
           chmod +x gradlew
-          args=()
-          # Release tags pass the exact version; branch/PR builds pass nothing and get build.gradle's development fallback (0.0.0-dev / 1).
-          if [[ "${{ steps.version.outputs.release }}" == "true" ]]; then
-            args+=(-PappVersionName="${{ steps.version.outputs.version_name }}" -PappVersionCode="${{ steps.version.outputs.version_code }}")
-          fi
-          ./gradlew assembleDebug "${args[@]}"
+          ./gradlew assembleDebug
+
+      # Tag builds only: signed release APK. The secrets exist only in this step's environment; ANDROID_KEYSTORE_PATH was exported by the keystore step.
+      - name: Build signed release APK (tag)
+        if: steps.version.outputs.release == 'true'
+        working-directory: android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}"
 
       - name: Name and verify APK
         shell: bash
         env:
+          RELEASE: ${{ steps.version.outputs.release }}
           APK_NAME: ${{ steps.version.outputs.apk_name }}
           WANT_NAME: ${{ steps.version.outputs.version_name }}
           WANT_CODE: ${{ steps.version.outputs.version_code }}
+          # Optional repository VARIABLE (not a secret): SHA-256 of the release certificate, a guard against signing with the wrong key.
+          EXPECT_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
         run: |
-          src=android/app/build/outputs/apk/debug/app-debug.apk
-          [[ -f "$src" ]] || { echo "::error::APK not found at $src"; exit 1; }
+          if [[ "$RELEASE" == "true" ]]; then src=android/app/build/outputs/apk/release/app-release.apk; else src=android/app/build/outputs/apk/debug/app-debug.apk; fi
+          [[ -f "$src" ]] || { echo "::error::APK not found at $src (an unsigned release shows up as app-release-unsigned.apk)"; exit 1; }
           mkdir -p dist-apk && cp "$src" "dist-apk/${APK_NAME}"
-          aapt2=$(ls -d "${ANDROID_HOME}"/build-tools/*/aapt2 | sort -V | tail -n1)
-          badging=$("$aapt2" dump badging "dist-apk/${APK_NAME}" | grep '^package:')
+          apk="dist-apk/${APK_NAME}"
+          bt=$(ls -d "${ANDROID_HOME}"/build-tools/*/ | sort -V | tail -n1)
+          badging=$("${bt}aapt2" dump badging "$apk" | grep '^package:')
           echo "$badging"
           grep -q "name='com.tawze3.app'" <<<"$badging" || { echo "::error::Unexpected application id in APK"; exit 1; }
           grep -q "versionCode='${WANT_CODE}'" <<<"$badging" || { echo "::error::APK versionCode does not match ${WANT_CODE}"; exit 1; }
           grep -q "versionName='${WANT_NAME}'" <<<"$badging" || { echo "::error::APK versionName does not match ${WANT_NAME}"; exit 1; }
+          certs=$("${bt}apksigner" verify --verbose --print-certs "$apk") || { echo "::error::apksigner could not verify the APK signature"; exit 1; }
+          echo "$certs"
+          sha=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs" | tr -d ':' | tr 'A-F' 'a-f')
+          echo "Signing certificate SHA-256: ${sha}"
+          if [[ "$RELEASE" == "true" ]]; then
+            grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$certs" || { echo "::error::Release APK is not v2-signed"; exit 1; }
+            if grep -q 'CN=Android Debug' <<<"$certs"; then echo "::error::Release APK is signed with a debug key"; exit 1; fi
+            if [[ -n "${EXPECT_CERT_SHA256:-}" ]]; then
+              want=$(tr -d ': ' <<<"$EXPECT_CERT_SHA256" | tr 'A-F' 'a-f')
+              [[ "$sha" == "$want" ]] || { echo "::error::Signing certificate ${sha} does not match ANDROID_RELEASE_CERT_SHA256 (${want}). Wrong keystore?"; exit 1; }
+            fi
+          fi
+
+      - name: Remove release keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/tawze3-release.keystore"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -10,3 +10,6 @@ android/.gradle/
 local.properties
 
 android/keystore.properties
+
+# Android release-signing temporary files
+keystore.b64

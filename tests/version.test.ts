@@ -110,7 +110,6 @@ describe('workflow wiring (static checks of .github/workflows/tawze3.yml)', () =
   });
 });
 
-import { execFileSync as sh } from 'node:child_process';
 describe('release signing is never committed', () => {
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
   it('build.gradle reads the key from env/keystore.properties and fails release builds when it is missing', () => {
@@ -118,10 +117,22 @@ describe('release signing is never committed', () => {
     expect(gradle).toContain('applicationId "com.tawze3.app"');
     expect(gradle).not.toMatch(/storePassword\s+['"][^'"]+['"]/);      // no literal passwords
   });
-  it('.gitignore excludes keystores and keystore.properties; none is tracked or present in the source tree', () => {
-    const ignore = readFileSync('.gitignore', 'utf8');
-    for (const s of ['*.keystore', '*.jks', 'android/keystore.properties']) expect(ignore).toContain(s);
-    const found = sh('find', ['.', '-path', './node_modules', '-prune', '-o', '(', '-name', '*.keystore', '-o', '-name', '*.jks', '-o', '-name', 'keystore.properties', ')', '-print'], { encoding: 'utf8' }).trim();
-    expect(found).toBe('');
+  // A legitimate, locally ignored keystore may exist in the working tree, so these tests never look at what is on disk. They check Git's view:
+  // (1) the ignore rules cover every kind of signing file, (2) nothing of that kind is tracked.
+  const SENSITIVE = ['tawze3-release.keystore', 'upload.jks', 'android/app/release.keystore', 'android/keystore.properties', 'keystore.b64', 'android/keystore.b64'];
+  const git = (...args: string[]) => spawnSync('git', args, { encoding: 'utf8' });
+  const inGitRepo = git('rev-parse', '--is-inside-work-tree').stdout?.trim() === 'true';
+  it('.gitignore lists keystores, keystore.properties and the temporary base64 file', () => {
+    const lines = readFileSync('.gitignore', 'utf8').split(/\r?\n/).map(l => l.trim());
+    for (const s of ['*.keystore', '*.jks', 'android/keystore.properties', 'keystore.b64']) expect(lines).toContain(s);
+    expect(lines).not.toContain('!*.keystore'); expect(lines).not.toContain('!*.jks');   // nothing re-includes them
+  });
+  it.skipIf(!inGitRepo)('Git actually ignores every kind of signing file (even though a real one may exist locally)', () => {
+    for (const f of SENSITIVE) expect(git('check-ignore', '-q', '--no-index', f).status, `${f} must be git-ignored`).toBe(0);
+    expect(git('check-ignore', '-q', '--no-index', 'android/keystore.properties.example').status, 'the example file must stay trackable').toBe(1);
+  });
+  it.skipIf(!inGitRepo)('no signing file is tracked by Git', () => {
+    const tracked = git('ls-files').stdout.split('\n').filter(f => /\.(keystore|jks|b64)$/.test(f) || /(^|\/)keystore\.properties$/.test(f));
+    expect(tracked).toEqual([]);
   });
 });
