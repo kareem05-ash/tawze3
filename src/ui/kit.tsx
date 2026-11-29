@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { ar } from '../i18n/ar';
@@ -22,7 +23,8 @@ export function Sheet({ title, onClose, children, footer }: { title: string; onC
   }, []);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => { const f = (e: KeyboardEvent) => e.key === 'Escape' && requestClose(); addEventListener('keydown', f); return () => removeEventListener('keydown', f); }, [requestClose]);
-  return (
+  // Rendered into <body>, outside the page tree, so no ancestor (animation, transform, overflow, z-index) can ever put the bottom nav above it.
+  return createPortal(
     <SheetCtx.Provider value={requestClose}>
       <div className={`sheet-back${closing ? ' closing' : ''}`} onClick={requestClose}>
         <div className="sheet" role="dialog" aria-modal="true" aria-label={title} onClick={e => e.stopPropagation()}>
@@ -31,7 +33,8 @@ export function Sheet({ title, onClose, children, footer }: { title: string; onC
           {footer && <div className="sheet-foot">{footer}</div>}
         </div>
       </div>
-    </SheetCtx.Provider>
+    </SheetCtx.Provider>,
+    document.body,
   );
 }
 /** Cancel button for sheet footers: closes with the same exit animation as the X button. */

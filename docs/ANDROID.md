@@ -36,7 +36,8 @@ npm run android:sync        # = vite build + `cap sync android` (copies dist/ an
 ```
 Run `npm run android:sync` again after EVERY change to the web code.
 
-## 3a. Debug APK (for testing; signed with an automatic debug key)
+## 3a. Debug APK (for testing only; signed with a per-machine automatic debug key)
+Debug APKs built on different machines (or on different GitHub runs) have different certificates and cannot update each other. Never hand a debug APK to the owner.
 ```bash
 npm run android:debug
 # output: android/app/build/outputs/apk/debug/app-debug.apk
@@ -47,13 +48,13 @@ npm run android:debug
 ```bash
 keytool -genkeypair -v -keystore tawze3-release.keystore -alias tawze3 -keyalg RSA -keysize 2048 -validity 10000
 ```
-2. `cp android/keystore.properties.example android/keystore.properties` and fill in the passwords and the keystore path.
+2. `cp android/keystore.properties.example android/keystore.properties` and fill in the passwords and the keystore path (or set the environment variables `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, which take priority; this is what CI does with GitHub Secrets, see `docs/RELEASING.md`).
 3. Build:
 ```bash
 npm run android:release
 # output: android/app/build/outputs/apk/release/app-release.apk
 ```
-If `keystore.properties` is missing the build produces `app-release-unsigned.apk`, which Android refuses to install.
+If the signing values are missing, `assembleRelease` now stops with an explicit error instead of producing an `app-release-unsigned.apk` that Android refuses to install.
 
 ### Debug vs release
 Debug: debuggable, signed with a throw-away key, only for testing. Release: optimized, signed with YOUR key.

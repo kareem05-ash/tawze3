@@ -27,4 +27,4 @@ Use a **private** repository: the code is yours and contains the business formul
 ```bash
 git add -A && git commit -m "feat: ..." && git push
 ```
-Never commit the keystore. Back it up separately (see ANDROID.md).
+Never commit the keystore. Back it up separately (see ANDROID.md). Release builds read the key from GitHub Actions Secrets; setup is in `docs/RELEASING.md`.

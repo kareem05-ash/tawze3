@@ -1,9 +1,21 @@
 apply plugin: 'com.android.application'
 
-// Release signing: read from android/keystore.properties (never committed). Without it the release APK is UNSIGNED and cannot be installed.
+// ---- Release signing (persistent key; never committed) ----
+// Every installed copy of the app can only be updated by an APK signed with the SAME certificate. Debug builds are signed with an
+// auto-generated per-machine debug key, so they must never be distributed. Release builds read the key from, in order:
+//   1. environment variables (CI): ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+//   2. android/keystore.properties (local, git-ignored): storeFile, storePassword, keyAlias, keyPassword
+// If any value is missing, building a RELEASE artifact fails with an explicit message (see the taskGraph check below); debug builds are unaffected.
 def keystorePropsFile = rootProject.file("keystore.properties")
 def keystoreProps = new Properties()
 if (keystorePropsFile.exists()) { keystorePropsFile.withInputStream { keystoreProps.load(it) } }
+def signingInput = { String env, String key ->
+    def v = System.getenv(env) ?: keystoreProps[key]
+    v == null || v.toString().isEmpty() ? null : v.toString()   // not trimmed: passwords may contain spaces
+}
+def signingEnvNames = [storeFile: 'ANDROID_KEYSTORE_PATH', storePassword: 'ANDROID_KEYSTORE_PASSWORD', keyAlias: 'ANDROID_KEY_ALIAS', keyPassword: 'ANDROID_KEY_PASSWORD']
+def releaseSigning = signingEnvNames.collectEntries { k, env -> [(k): signingInput(env, k)] }
+def missingSigning = releaseSigning.findAll { it.value == null }.keySet().collect { signingEnvNames[it] }
 
 // ---- Version metadata (Git-tag driven) ----
 // Supplied by CI from scripts/version.mjs as -PappVersionName=0.1.3 -PappVersionCode=1003 (or env APP_VERSION_NAME / APP_VERSION_CODE).
@@ -49,20 +61,33 @@ android {
     }
     signingConfigs {
         release {
-            if (keystorePropsFile.exists()) {
-                storeFile file(keystoreProps['storeFile'])
-                storePassword keystoreProps['storePassword']
-                keyAlias keystoreProps['keyAlias']
-                keyPassword keystoreProps['keyPassword']
+            if (missingSigning.isEmpty()) {
+                storeFile file(releaseSigning.storeFile)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.keyAlias
+                keyPassword releaseSigning.keyPassword
             }
         }
     }
     buildTypes {
         release {
-            if (keystorePropsFile.exists()) { signingConfig signingConfigs.release }
+            if (missingSigning.isEmpty()) { signingConfig signingConfigs.release }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
+    }
+}
+
+// Refuse to produce a release artifact that is unsigned or signed with a missing/unreadable key (an unsigned APK cannot be installed at all).
+gradle.taskGraph.whenReady { graph ->
+    def releaseRequested = graph.allTasks.any { it.project == project && it.name in ['assembleRelease', 'packageRelease', 'bundleRelease'] }
+    if (!releaseRequested) return
+    if (!missingSigning.isEmpty()) {
+        throw new GradleException("Release signing is not configured. Missing: ${missingSigning.join(', ')}. " +
+            "Provide them as environment variables (CI: GitHub Actions secrets) or in android/keystore.properties (local). See docs/RELEASING.md.")
+    }
+    if (!file(releaseSigning.storeFile).isFile()) {
+        throw new GradleException("Release keystore not found at '${releaseSigning.storeFile}' (ANDROID_KEYSTORE_PATH / storeFile).")
     }
 }
 

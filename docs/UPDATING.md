@@ -2,7 +2,7 @@
 
 **What keeps the data:** the Android database lives in the app's private storage and is tied to the applicationId (`com.tawze3.app`) and the signing key. A new APK with the same id and key installs OVER the old app and the data stays.
 
-**Never:** uninstall first, change `applicationId`, or sign with a different key.
+**Never:** uninstall first, change `applicationId`, or sign with a different key. Only release-signed APKs from tagged builds (`docs/RELEASING.md`) update each other; apps installed from earlier debug-signed releases (up to v0.2.0) need a one-time backup, reinstall and restore, described there.
 
 ## Steps for a developer
 1. Make the change, run `npm test`, `npm run typecheck`.

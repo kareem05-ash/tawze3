@@ -92,7 +92,30 @@ describe('workflow wiring (static checks of .github/workflows/tawze3.yml)', () =
     expect(wf).toContain('-PappVersionName="${{ steps.version.outputs.version_name }}"');
     expect(wf).toContain('-PappVersionCode="${{ steps.version.outputs.version_code }}"');
   });
+  it('tag builds are signed releases with the persistent key from secrets; branch/PR builds stay debug and need no secrets', () => {
+    for (const s of ['./gradlew assembleRelease', './gradlew assembleDebug', 'secrets.ANDROID_KEYSTORE_BASE64', 'secrets.ANDROID_KEYSTORE_PASSWORD', 'secrets.ANDROID_KEY_ALIAS', 'secrets.ANDROID_KEY_PASSWORD',
+      'Require release signing secrets', 'apksigner', 'app-release.apk', 'CN=Android Debug']) expect(wf).toContain(s);
+    expect(wf).toMatch(/Require release signing secrets\n\s+if: steps\.version\.outputs\.release == 'true'/);   // only enforced for tags
+    expect(wf.indexOf('Require release signing secrets')).toBeLessThan(wf.indexOf('npm ci'));                 // fails before the slow steps
+    expect(wf).not.toMatch(/ANDROID_KEYSTORE_PATH:\s*\S/);                                                    // path comes from the runner temp dir, not a literal
+  });
   it('keeps every existing check and only releases valid v* tags from the same run', () => {
     for (const s of ['npm run typecheck', 'npm test', 'npm run build', 'npx cap sync android', 'cache: npm', 'node-version: 24', 'java-version: 21', 'upload-artifact', "startsWith(github.ref, 'refs/tags/v')", 'download-artifact']) expect(wf).toContain(s);
+  });
+});
+
+import { execFileSync as sh } from 'node:child_process';
+describe('release signing is never committed', () => {
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  it('build.gradle reads the key from env/keystore.properties and fails release builds when it is missing', () => {
+    for (const s of ['ANDROID_KEYSTORE_PATH', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD', 'taskGraph.whenReady', 'Release signing is not configured']) expect(gradle).toContain(s);
+    expect(gradle).toContain('applicationId "com.tawze3.app"');
+    expect(gradle).not.toMatch(/storePassword\s+['"][^'"]+['"]/);      // no literal passwords
+  });
+  it('.gitignore excludes keystores and keystore.properties; none is tracked or present in the source tree', () => {
+    const ignore = readFileSync('.gitignore', 'utf8');
+    for (const s of ['*.keystore', '*.jks', 'android/keystore.properties']) expect(ignore).toContain(s);
+    const found = sh('find', ['.', '-path', './node_modules', '-prune', '-o', '(', '-name', '*.keystore', '-o', '-name', '*.jks', '-o', '-name', 'keystore.properties', ')', '-print'], { encoding: 'utf8' }).trim();
+    expect(found).toBe('');
   });
 });

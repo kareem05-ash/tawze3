@@ -98,16 +98,16 @@ describe('sheets, confirmation and motion', () => {
   });
   it('closing a sheet plays the exit animation first (class "closing"), then calls onClose', async () => {
     mockMotion(false); vi.useFakeTimers(); const onClose = vi.fn();
-    const { container } = render(<Sheet title="t" onClose={onClose}>x</Sheet>);
+    render(<Sheet title="t" onClose={onClose}>x</Sheet>);
     act(() => { screen.getByRole('button', { name: ar.common.close }).click(); });
-    expect(container.querySelector('.sheet-back.closing')).toBeTruthy(); expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('.sheet-back.closing')).toBeTruthy(); expect(onClose).not.toHaveBeenCalled();
     act(() => { vi.advanceTimersByTime(250); }); expect(onClose).toHaveBeenCalledTimes(1);
   });
   it('with prefers-reduced-motion the sheet closes immediately, with no exit animation', () => {
     mockMotion(true); const onClose = vi.fn();
-    const { container } = render(<Sheet title="t" onClose={onClose}>x</Sheet>);
+    render(<Sheet title="t" onClose={onClose}>x</Sheet>);
     act(() => { screen.getByRole('button', { name: ar.common.close }).click(); });
-    expect(onClose).toHaveBeenCalledTimes(1); expect(container.querySelector('.closing')).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1); expect(document.querySelector('.closing')).toBeNull();
   });
   it('the stylesheet disables every animation and transition under prefers-reduced-motion, as its last rule', () => {
     const css = readFileSync('src/styles.css', 'utf8'); const i = css.lastIndexOf('@media (prefers-reduced-motion:reduce)');
@@ -115,6 +115,25 @@ describe('sheets, confirmation and motion', () => {
     expect(tail).toMatch(/animation:none!important/); expect(tail).toMatch(/transition:none!important/);
     expect(css.slice(0, i)).not.toMatch(/@media \(prefers-reduced-motion:no-preference\)\{[^}]*\}\s*$/);
     for (const m of css.matchAll(/transition:[^;}]*?\.(\d+)s/g)) expect(Number(`0.${m[1]}`)).toBeLessThanOrEqual(0.25 + 1e-9);
+  });
+});
+
+describe('sheet footer is never hidden by the bottom nav (regression)', () => {
+  it('renders sheets into <body>, outside the page subtree that carries animations', () => {
+    const { container } = render(<div className="page"><Sheet title="t" onClose={() => {}} footer={<button>حفظ</button>}>x</Sheet></div>);
+    const back = document.querySelector('.sheet-back')!;
+    expect(back.parentElement).toBe(document.body); expect(container.querySelector('.sheet-back')).toBeNull();
+    expect(within(back as HTMLElement).getByText('حفظ')).toBeTruthy();
+  });
+  it('no entrance animation keeps its element animated afterwards (fill-mode both/forwards would trap fixed children below the nav)', () => {
+    const css = readFileSync('src/styles.css', 'utf8').split('/* ---- reduced motion')[0]!;
+    const held = [...css.matchAll(/([^{}]+)\{[^{}]*animation:[^;}]*\b(both|forwards)\b[^;}]*/g)].map(m => m[1]!.trim());
+    // exit animations legitimately hold their final (invisible) state; everything else must not
+    expect(held.filter(sel => !/closing|leaving/.test(sel))).toEqual([]);
+  });
+  it('the sheet and the toasts stack above the bottom nav', () => {
+    const css = readFileSync('src/styles.css', 'utf8'); const z = (sel: string) => Number(new RegExp(`${sel.replace('.', '\\.')}\\{[^}]*z-index:(\\d+)`).exec(css)?.[1] ?? 0);
+    expect(z('.sheet-back')).toBeGreaterThan(z('.bottom-nav')); expect(z('.toasts')).toBeGreaterThan(z('.sheet-back'));
   });
 });
 
